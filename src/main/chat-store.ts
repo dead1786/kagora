@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, mkdirSync } from 'fs'
 import { join } from 'path'
 
 export interface ChatMessage {
@@ -50,6 +50,37 @@ export interface Automation {
   enabled: boolean
 }
 
+/**
+ * Write JSON atomically (temp file + rename) so a crash or power loss mid-write
+ * cannot leave a truncated file that load() would then silently discard.
+ * Falls back to a direct write if the rename is refused (e.g. AV/indexer lock on Windows).
+ */
+function writeJsonAtomic(file: string, data: unknown) {
+  const json = JSON.stringify(data, null, 2)
+  const tmp = `${file}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, json, 'utf-8')
+    renameSync(tmp, file)
+  } catch {
+    try { unlinkSync(tmp) } catch { /* tmp may not exist */ }
+    writeFileSync(file, json, 'utf-8')
+  }
+}
+
+/** Read a JSON file; return fallback when missing, unparsable, or not matching the guard. */
+function readJson<T>(file: string, fallback: T, guard: (v: unknown) => boolean): T {
+  if (!existsSync(file)) return fallback
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf-8'))
+    return guard(parsed) ? (parsed as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+const isArray = (v: unknown) => Array.isArray(v)
+const isPlainObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
+
 export class ChatStore {
   private dataDir: string
   private messages: ChatMessage[] = []
@@ -64,56 +95,25 @@ export class ChatStore {
   }
 
   private load() {
-    const msgFile = join(this.dataDir, 'messages.json')
-    const agentFile = join(this.dataDir, 'agents.json')
-    const settingsFile = join(this.dataDir, 'settings.json')
-
-    if (existsSync(msgFile)) {
-      try {
-        this.messages = JSON.parse(readFileSync(msgFile, 'utf-8'))
-      } catch { /* start fresh */ }
+    this.messages = readJson<ChatMessage[]>(join(this.dataDir, 'messages.json'), [], isArray)
+    this.agents = readJson<Agent[]>(join(this.dataDir, 'agents.json'), [], isArray)
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      ...readJson<Partial<KagoraSettings>>(join(this.dataDir, 'settings.json'), {}, isPlainObject)
     }
-    if (existsSync(agentFile)) {
-      try {
-        this.agents = JSON.parse(readFileSync(agentFile, 'utf-8'))
-      } catch { /* start fresh */ }
-    }
-    if (existsSync(settingsFile)) {
-      try {
-        this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(readFileSync(settingsFile, 'utf-8')) }
-      } catch { /* use defaults */ }
-    }
-
-    const autoFile = join(this.dataDir, 'automations.json')
-    if (existsSync(autoFile)) {
-      try {
-        this.automations = JSON.parse(readFileSync(autoFile, 'utf-8'))
-      } catch { /* start fresh */ }
-    }
+    this.automations = readJson<Automation[]>(join(this.dataDir, 'automations.json'), [], isArray)
   }
 
   private saveMessages() {
-    writeFileSync(
-      join(this.dataDir, 'messages.json'),
-      JSON.stringify(this.messages, null, 2),
-      'utf-8'
-    )
+    writeJsonAtomic(join(this.dataDir, 'messages.json'), this.messages)
   }
 
   private saveAgents() {
-    writeFileSync(
-      join(this.dataDir, 'agents.json'),
-      JSON.stringify(this.agents, null, 2),
-      'utf-8'
-    )
+    writeJsonAtomic(join(this.dataDir, 'agents.json'), this.agents)
   }
 
   private saveSettings() {
-    writeFileSync(
-      join(this.dataDir, 'settings.json'),
-      JSON.stringify(this.settings, null, 2),
-      'utf-8'
-    )
+    writeJsonAtomic(join(this.dataDir, 'settings.json'), this.settings)
   }
 
   getSettings(): KagoraSettings {
@@ -187,11 +187,7 @@ export class ChatStore {
 
   // Automations
   private saveAutomations() {
-    writeFileSync(
-      join(this.dataDir, 'automations.json'),
-      JSON.stringify(this.automations, null, 2),
-      'utf-8'
-    )
+    writeJsonAtomic(join(this.dataDir, 'automations.json'), this.automations)
   }
 
   getAutomations(): Automation[] {

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { ChatStore } from '../src/main/chat-store'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, rmSync, writeFileSync, readdirSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -193,6 +193,34 @@ describe('ChatStore', () => {
       store.updateSettings({ language: 'ja' })
       const store2 = new ChatStore(tempDir)
       expect(store2.getSettings().language).toBe('ja')
+    })
+
+    it('should not leave temp files behind after saving', () => {
+      store.addMessage('a', 'group', 'x')
+      store.addAgent({ id: 'x', name: 'X', color: '#fff', status: 'online' })
+      store.updateSettings({ language: 'ja' })
+      const files = readdirSync(join(tempDir, 'kagora-data'))
+      expect(files.filter(f => f.endsWith('.tmp'))).toEqual([])
+    })
+
+    it('should start fresh when a data file is corrupted', () => {
+      writeFileSync(join(tempDir, 'kagora-data', 'messages.json'), '{"truncated": ', 'utf-8')
+      const store2 = new ChatStore(tempDir)
+      expect(store2.getMessages('group')).toEqual([])
+      expect(() => store2.addMessage('a', 'group', 'ok')).not.toThrow()
+    })
+
+    it('should ignore valid JSON of the wrong type instead of crashing later', () => {
+      const dir = join(tempDir, 'kagora-data')
+      writeFileSync(join(dir, 'messages.json'), 'null', 'utf-8')
+      writeFileSync(join(dir, 'agents.json'), '{}', 'utf-8')
+      writeFileSync(join(dir, 'automations.json'), '"oops"', 'utf-8')
+      writeFileSync(join(dir, 'settings.json'), '[1,2]', 'utf-8')
+      const store2 = new ChatStore(tempDir)
+      expect(() => store2.addMessage('a', 'group', 'ok')).not.toThrow()
+      expect(() => store2.addAgent({ id: 'x', name: 'X', color: '#fff', status: 'online' })).not.toThrow()
+      expect(store2.getAutomations()).toEqual([])
+      expect(store2.getSettings()).toEqual(store.getSettings())
     })
   })
 })
